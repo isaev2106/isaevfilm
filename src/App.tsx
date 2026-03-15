@@ -15,12 +15,13 @@ const findNearest = (val: number) => {
 };
 
 const calculateOffset = (base: number, stops: number) => {
-  // stops is relative exposure in EV (e.g. -1 means 1 stop darker)
-  // Light meter logic: lower light = lower T-stop reading
-  // T_new = T_base * sqrt(2)^(stops)
   const raw = base * Math.pow(Math.pow(2, 0.5), stops);
-  // Snap to standard scale as requested
   return findNearest(raw);
+};
+
+const calculateStops = (val: number, base: number) => {
+  if (base === 0) return 0;
+  return 2 * Math.log2(val / base);
 };
 
 // --- Components ---
@@ -29,6 +30,7 @@ interface CustomRow {
   id: string;
   label: string;
   value: number;
+  offset: number;
   isNew?: boolean;
 }
 
@@ -106,7 +108,7 @@ const ValueRow = ({
       </div>
 
       <div className="flex items-center gap-3 shrink-0">
-        {(isLocked || isCustom) && !isBase && (
+        {isLocked && (isCustom || !isBase) && (
           <button 
             onClick={() => handleStep('down')}
             className="w-6 h-6 rounded-full flex items-center justify-center bg-white/[0.05] text-zinc-400 hover:text-white transition-colors export-exclude"
@@ -117,7 +119,7 @@ const ValueRow = ({
         <span className={`font-mono text-lg font-medium min-w-[3.5rem] text-right ${isBase ? 'text-amber-500' : 'text-white'}`}>
           T{value.toFixed(1)}
         </span>
-        {(isLocked || isCustom) && !isBase && (
+        {isLocked && (isCustom || !isBase) && (
           <button 
             onClick={() => handleStep('up')}
             className="w-6 h-6 rounded-full flex items-center justify-center bg-white/[0.05] text-zinc-400 hover:text-white transition-colors export-exclude"
@@ -142,24 +144,27 @@ const SchemeCard = ({
   note, 
   icon: Icon,
   isCustom = false,
+  isLocked: isLockedProp = false,
   rows = [],
   onDuplicate,
   onDelete,
   onUpdate
 }: any) => {
   const cardRef = useRef<HTMLDivElement>(null);
-  const [isLocked, setIsLocked] = useState(false);
+  const [isLocked, setIsLocked] = useState(isLockedProp);
   const [manualValues, setManualValues] = useState<Record<string, number>>({});
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editedTitle, setEditedTitle] = useState(title);
   const [isExporting, setIsExporting] = useState(false);
 
-  // Sync edited title with prop title
+  useEffect(() => {
+    setIsLocked(isLockedProp);
+  }, [isLockedProp]);
+
   useEffect(() => {
     setEditedTitle(title);
   }, [title]);
 
-  // Reset manual values when base changes IF not locked (only for presets)
   useEffect(() => {
     if (!isLocked && !isCustom) {
       setManualValues({});
@@ -173,9 +178,15 @@ const SchemeCard = ({
     return calculateOffset(base, offset);
   };
 
+  const getCustomRowValue = (row: CustomRow) => {
+    if (isLocked) return row.value;
+    return calculateOffset(base, row.offset || 0);
+  };
+
   const updateValue = (key: string, val: number) => {
     if (isCustom) {
-      const updatedRows = rows.map((r: CustomRow) => r.id === key ? { ...r, value: val } : r);
+      const newOffset = calculateStops(val, base);
+      const updatedRows = rows.map((r: CustomRow) => r.id === key ? { ...r, value: val, offset: newOffset } : r);
       onUpdate(id, { rows: updatedRows });
     } else {
       setManualValues(prev => ({ ...prev, [key]: val }));
@@ -196,7 +207,8 @@ const SchemeCard = ({
     const newRow: CustomRow = {
       id: Date.now().toString(),
       label: "Новый пункт",
-      value: base
+      value: base,
+      offset: 0
     };
     onUpdate(id, { rows: [...rows, newRow] });
   };
@@ -205,8 +217,9 @@ const SchemeCard = ({
     if (isCustom) {
       const saved = localStorage.getItem(`scheme_initial_${id}`);
       if (saved) {
-        onUpdate(id, { rows: JSON.parse(saved) });
+        onUpdate(id, { rows: JSON.parse(saved), isLocked: false });
       }
+      setIsLocked(false);
     } else {
       setIsLocked(false);
       setManualValues({});
@@ -215,24 +228,23 @@ const SchemeCard = ({
 
   const handleDuplicate = () => {
     let currentRows: CustomRow[] = [];
-    
     if (isCustom) {
-      currentRows = rows;
+      currentRows = rows.map((r: any) => ({ ...r }));
     } else {
-      // Convert preset to custom rows
       currentRows = [
-        { id: 'fill', label: 'Заполняющий', value: getValue('fill', fill) },
-        ...(bottomFill !== undefined ? [{ id: 'bottomFill', label: 'Нижнее заполнение', value: getValue('bottomFill', bottomFill) }] : []),
-        { id: 'bkg', label: 'Фон', value: getValue('bkg', bkg) },
-        { id: 'back', label: 'Контровой', value: getValue('back', back) },
-        { id: 'prac', label: 'Практикал', value: getValue('prac', prac) }
+        { id: 'key', label: 'Ключевой свет', value: isLocked && manualValues.key !== undefined ? manualValues.key : base, offset: 0 },
+        { id: 'fill', label: 'Заполняющий', value: getValue('fill', fill), offset: fill },
+        ...(bottomFill !== undefined ? [{ id: 'bottomFill', label: 'Нижнее заполнение', value: getValue('bottomFill', bottomFill), offset: bottomFill }] : []),
+        { id: 'bkg', label: 'Фон', value: getValue('bkg', bkg), offset: bkg },
+        { id: 'back', label: 'Контровой', value: getValue('back', back), offset: back },
+        { id: 'prac', label: 'Практикал', value: getValue('prac', prac), offset: prac }
       ];
     }
-
     onDuplicate({
       title: (isCustom ? editedTitle : title) + " (копия)",
       rows: currentRows,
-      note
+      note,
+      isLocked: isLocked
     });
   };
 
@@ -243,26 +255,23 @@ const SchemeCard = ({
     }
   };
 
+  const toggleLock = () => {
+    const next = !isLocked;
+    setIsLocked(next);
+    if (isCustom) {
+      onUpdate(id, { isLocked: next });
+    }
+  };
+
   const handleExport = async () => {
     if (!cardRef.current) return;
-    
     setIsExporting(true);
     try {
-      // Small delay to ensure UI is ready and any hover states are cleared
       await new Promise(resolve => setTimeout(resolve, 100));
-      
       const dataUrl = await toPng(cardRef.current, {
         backgroundColor: '#111111',
-        style: {
-          borderRadius: '0' // Export with square corners for cleaner look if needed, or keep as is
-        },
-        filter: (node: HTMLElement) => {
-          // Filter out buttons and interactive elements from the export
-          const exclusionClasses = ['export-exclude'];
-          return !exclusionClasses.some(cls => node.classList?.contains(cls));
-        }
+        filter: (node: HTMLElement) => !node.classList?.contains('export-exclude')
       });
-      
       const link = document.createElement('a');
       link.download = `lighting-scheme-${editedTitle.toLowerCase().replace(/\s+/g, '-')}.png`;
       link.href = dataUrl;
@@ -283,17 +292,22 @@ const SchemeCard = ({
       transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
       className={`bg-[#111111] rounded-2xl p-8 border transition-colors duration-300 mb-6 ${isLocked ? 'border-amber-600/30' : 'border-white/[0.03]'}`}
     >
-      <div className="flex items-center justify-between mb-8">
-        <button 
-          onClick={handleReset}
-          className="w-10 h-10 -ml-3 flex items-center justify-center text-zinc-600 hover:text-white hover:bg-white/[0.05] rounded-full transition-all active:scale-90 export-exclude"
-          title="Сброс"
-        >
-          <RotateCcw size={18} strokeWidth={1.5} />
-        </button>
+      {/* 3-Zone Header Layout - Unified for ALL cards */}
+      <div className="grid grid-cols-[48px_1fr_auto] items-center gap-2 mb-8">
+        {/* Left Zone: Reset */}
+        <div className="flex justify-start">
+          <button 
+            onClick={handleReset}
+            className="w-10 h-10 -ml-3 flex items-center justify-center text-zinc-600 hover:text-white hover:bg-white/[0.05] rounded-full transition-all active:scale-90 export-exclude"
+            title="Сброс"
+          >
+            <RotateCcw size={18} strokeWidth={1.5} />
+          </button>
+        </div>
 
-        <div className="flex flex-col items-center flex-1 px-2 min-w-0">
-          <div className="inline-flex items-center gap-1.5 max-w-full">
+        {/* Center Zone: Title Group */}
+        <div className="flex flex-col items-center min-w-0">
+          <div className="flex items-center gap-1.5 max-w-full">
             {!isCustom && Icon && (
               <Icon 
                 size={10} 
@@ -309,13 +323,13 @@ const SchemeCard = ({
                   onChange={(e) => setEditedTitle(e.target.value)}
                   onBlur={handleTitleSave}
                   onKeyDown={(e) => e.key === 'Enter' && handleTitleSave()}
-                  className="bg-transparent border-b border-amber-600 text-[11px] font-bold tracking-[0.3em] uppercase text-amber-500 outline-none text-center w-full max-w-[150px]"
+                  className="bg-transparent border-b border-amber-600 text-[11px] font-bold tracking-[0.15em] uppercase text-amber-500 outline-none text-center w-full max-w-[120px]"
                 />
                 <Check size={12} className="text-emerald-500" />
               </div>
             ) : (
               <div className="flex items-center gap-1.5 group min-w-0">
-                <h3 className={`text-[11px] font-bold tracking-[0.3em] uppercase truncate ${isLocked ? 'text-amber-500' : 'text-amber-600'}`}>
+                <h3 className={`text-[11px] font-bold tracking-[0.15em] uppercase ${isLocked ? 'text-amber-500' : 'text-amber-600'} text-center truncate`}>
                   {isCustom ? editedTitle : title}
                 </h3>
                 {isCustom && (
@@ -329,39 +343,41 @@ const SchemeCard = ({
           {isCustom && <span className="text-[8px] text-zinc-700 uppercase tracking-widest font-bold mt-0.5">Пользовательская</span>}
         </div>
 
-        <div className="flex items-center gap-2 export-exclude">
+        {/* Right Zone: Actions */}
+        <div className="flex items-center gap-1 justify-end min-w-[100px] export-exclude">
           <button 
             onClick={handleDuplicate}
-            className="w-10 h-10 flex items-center justify-center text-zinc-600 hover:text-white hover:bg-white/[0.05] rounded-full transition-all active:scale-90"
+            className="w-9 h-9 flex items-center justify-center text-zinc-600 hover:text-white hover:bg-white/[0.05] rounded-full transition-all active:scale-90"
             title="Дублировать"
           >
-            <Copy size={18} strokeWidth={1.5} />
+            <Copy size={16} strokeWidth={1.5} />
           </button>
+
           {isCustom && (
             <button 
               onClick={onDelete}
-              className="w-10 h-10 flex items-center justify-center text-zinc-600 hover:text-red-500 hover:bg-red-500/10 rounded-full transition-all active:scale-90"
+              className="w-9 h-9 flex items-center justify-center text-zinc-600 hover:text-red-500 hover:bg-red-500/10 rounded-full transition-all active:scale-90"
               title="Удалить"
             >
-              <Trash2 size={18} strokeWidth={1.5} />
+              <Trash2 size={16} strokeWidth={1.5} />
             </button>
           )}
-          {!isCustom && (
-            <button 
-              onClick={() => setIsLocked(!isLocked)}
-              className={`w-10 h-10 -mr-3 flex items-center justify-center rounded-full transition-all active:scale-90 ${isLocked ? 'text-amber-500 bg-amber-500/10' : 'text-zinc-600 hover:text-white hover:bg-white/[0.05]'}`}
-              title={isLocked ? "Разблокировать" : "Заблокировать"}
-            >
-              {isLocked ? <Lock size={18} strokeWidth={1.5} /> : <Unlock size={18} strokeWidth={1.5} />}
-            </button>
-          )}
+
+          {/* Lock Control - Always rendered for ALL card types */}
+          <button 
+            onClick={toggleLock}
+            className={`w-9 h-9 -mr-3 flex items-center justify-center rounded-full transition-all active:scale-90 ${isLocked ? 'text-amber-500 bg-amber-500/10' : 'text-zinc-600 hover:text-white hover:bg-white/[0.05]'}`}
+            title={isLocked ? "Разблокировать" : "Заблокировать"}
+          >
+            {isLocked ? <Lock size={16} strokeWidth={1.5} /> : <Unlock size={16} strokeWidth={1.5} />}
+          </button>
         </div>
       </div>
       
       <div className="space-y-0 mb-8">
         <ValueRow 
           label="Ключевой свет" 
-          value={isCustom ? (rows.find((r: any) => r.id === 'key')?.value || base) : (isLocked && manualValues.key !== undefined ? manualValues.key : base)} 
+          value={isCustom ? getCustomRowValue(rows.find((r: any) => r.id === 'key') || { value: base, offset: 0 }) : (isLocked && manualValues.key !== undefined ? manualValues.key : base)} 
           isBase 
           isLocked={isLocked} 
           isCustom={isCustom}
@@ -373,8 +389,9 @@ const SchemeCard = ({
             <ValueRow 
               key={row.id}
               label={row.label}
-              value={row.value}
+              value={getCustomRowValue(row)}
               isCustom={true}
+              isLocked={isLocked}
               onValueChange={(v) => updateValue(row.id, v)}
               onLabelChange={(l) => updateLabel(row.id, l)}
               onDelete={() => deleteRow(row.id)}
@@ -417,7 +434,7 @@ const SchemeCard = ({
         </div>
       )}
       
-      {!isCustom && (
+      {!isCustom && note && (
         <p className="text-[11px] text-zinc-500 leading-relaxed font-normal">
           {note}
         </p>
@@ -430,64 +447,50 @@ export default function App() {
   const [baseTStop, setBaseTStop] = useState(2.8);
   const [customSchemes, setCustomSchemes] = useState<any[]>([]);
 
-  // Load custom schemes from localStorage
   useEffect(() => {
     const saved = localStorage.getItem('custom_lighting_schemes');
-    if (saved) {
-      setCustomSchemes(JSON.parse(saved));
-    }
+    if (saved) setCustomSchemes(JSON.parse(saved));
   }, []);
 
-  // Save custom schemes to localStorage
   useEffect(() => {
     localStorage.setItem('custom_lighting_schemes', JSON.stringify(customSchemes));
   }, [customSchemes]);
 
   const stepTStop = (direction: 'up' | 'down') => {
     const currentIndex = STANDARD_SCALE.indexOf(baseTStop);
-    
-    if (direction === 'up') {
-      if (currentIndex < STANDARD_SCALE.length - 1) {
-        setBaseTStop(STANDARD_SCALE[currentIndex + 1]);
-      }
-    } else {
-      if (currentIndex > 0) {
-        setBaseTStop(STANDARD_SCALE[currentIndex - 1]);
-      }
+    if (direction === 'up' && currentIndex < STANDARD_SCALE.length - 1) {
+      setBaseTStop(STANDARD_SCALE[currentIndex + 1]);
+    } else if (direction === 'down' && currentIndex > 0) {
+      setBaseTStop(STANDARD_SCALE[currentIndex - 1]);
     }
   };
 
   const addCustomScheme = (data?: any) => {
+    // MANDATORY: Initialize new scheme with lock support in the data model
     const newScheme = {
       id: Date.now().toString(),
-      title: "Без имени",
+      title: data?.title || "Без имени",
       rows: data?.rows || [
-        { id: 'key', label: 'Ключевой свет', value: baseTStop },
-        { id: 'fill', label: 'Заполняющий', value: calculateOffset(baseTStop, -2) },
-        { id: 'bkg', label: 'Фон', value: calculateOffset(baseTStop, -1) },
-        { id: 'back', label: 'Контровой', value: calculateOffset(baseTStop, 1) },
-        { id: 'prac', label: 'Практикал', value: baseTStop }
+        { id: 'key', label: 'Ключевой свет', value: baseTStop, offset: 0 },
+        { id: 'fill', label: 'Заполняющий', value: calculateOffset(baseTStop, -2), offset: -2 },
+        { id: 'bkg', label: 'Фон', value: calculateOffset(baseTStop, -1), offset: -1 },
+        { id: 'back', label: 'Контровой', value: calculateOffset(baseTStop, 1), offset: 1 },
+        { id: 'prac', label: 'Практикал', value: baseTStop, offset: 0 }
       ],
       note: data?.note || "Пользовательская схема освещения.",
-      isCustom: true
+      isCustom: true,
+      isLocked: data?.isLocked !== undefined ? data.isLocked : false // Lock state initialized on creation
     };
-    
-    // Save initial state for reset
     localStorage.setItem(`scheme_initial_${newScheme.id}`, JSON.stringify(newScheme.rows));
-    
     setCustomSchemes(prev => [newScheme, ...prev]);
-    // Scroll to top of custom section
     setTimeout(() => {
-      const customHeader = document.getElementById('custom-schemes-header');
-      if (customHeader) {
-        customHeader.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+      document.getElementById('custom-schemes-header')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 100);
   };
 
   const deleteCustomScheme = (id: string) => {
     setCustomSchemes(prev => prev.filter(s => s.id !== id));
-    localStorage.removeItem(`scheme_state_${id}`);
+    localStorage.removeItem(`scheme_initial_${id}`);
   };
 
   const updateCustomScheme = (id: string, updates: any) => {
@@ -496,24 +499,21 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#050505] text-white font-sans selection:bg-amber-500/20 pb-20">
-      {/* Header */}
-      <header className="pt-28 pb-20 px-8 text-center">
+      <header className="pt-12 pb-6 px-8 text-center">
         <div className="max-w-md mx-auto">
-          <h1 className="text-2xl font-extralight tracking-[0.3em] text-white/90 uppercase leading-relaxed">
+          <h1 className="text-xl font-light tracking-[0.15em] text-white/80 uppercase leading-tight">
             Световая справка
           </h1>
         </div>
       </header>
 
       <main className="px-6 max-w-md mx-auto">
-        {/* Main Control Section */}
-        <section className="mb-12">
+        <section className="mb-8">
           <div className="bg-[#111111] rounded-[2.5rem] border border-white/[0.03] shadow-2xl overflow-hidden">
-            <div className="p-10 flex flex-col items-center">
-              <span className="text-[10px] font-bold text-zinc-600 tracking-[0.3em] uppercase mb-6">
+            <div className="py-8 px-6 flex flex-col items-center">
+              <span className="text-[10px] font-bold text-zinc-600 tracking-[0.3em] uppercase mb-4">
                 Рабочая T-диафрагма
               </span>
-              
               <div className="flex flex-col items-center justify-center w-full">
                 <div className="flex items-baseline gap-4 select-none mb-4">
                   <span className="text-4xl font-medium text-amber-600 font-mono">T</span>
@@ -521,24 +521,14 @@ export default function App() {
                     {baseTStop.toFixed(1)}
                   </span>
                 </div>
-
-                {/* Compact Stepper Control */}
                 <div className="flex items-center gap-8 bg-white/[0.03] border border-white/[0.05] rounded-full px-6 py-3">
-                  <button 
-                    onClick={() => stepTStop('down')}
-                    className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.05] transition-all active:scale-90"
-                  >
+                  <button onClick={() => stepTStop('down')} className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.05] transition-all active:scale-90">
                     <span className="text-2xl font-light">−</span>
                   </button>
-                  
                   <span className="text-xl font-mono font-bold text-zinc-300 min-w-[3rem] text-center">
                     {baseTStop.toFixed(1).replace('.', ',')}
                   </span>
-
-                  <button 
-                    onClick={() => stepTStop('up')}
-                    className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.05] transition-all active:scale-90"
-                  >
+                  <button onClick={() => stepTStop('up')} className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.05] transition-all active:scale-90">
                     <span className="text-2xl font-light">+</span>
                   </button>
                 </div>
@@ -547,65 +537,23 @@ export default function App() {
           </div>
         </section>
 
-        {/* Schemes */}
         <div className="space-y-6">
-          <div className="flex items-center gap-8 mb-12">
-            <h2 className="text-[10px] font-bold uppercase tracking-[0.4em] text-zinc-700 whitespace-nowrap">
-              Схемы освещения
-            </h2>
-            <div className="w-full h-[1px] bg-white/[0.02]" />
-          </div>
-
-          <SchemeCard 
-            id="preset_commercial"
-            title="Мягкий коммерческий" 
-            icon={Sun}
-            base={baseTStop} 
-            fill={-1} bkg={-1} back={1} prac={1} 
-            note="Чистый, обволакивающий свет с мягкими тенями. Идеально для бьюти-съёмок или премиальной рекламы."
-            onDuplicate={addCustomScheme}
-          />
-          <SchemeCard 
-            id="preset_highkey"
-            title="Высокий ключ" 
-            icon={Lightbulb}
-            base={baseTStop} 
-            fill={-0.333} 
-            bottomFill={-1}
-            bkg={1} 
-            back={0.333} 
-            prac={0.333} 
-            note="Светлая ровная схема для beauty, рекламы и глянца. Лицо мягко собрано спереди и снизу, тени сведены к минимуму."
-            onDuplicate={addCustomScheme}
-          />
-          <SchemeCard 
-            id="preset_dramatic"
-            title="Драматичный" 
-            icon={Moon}
-            base={baseTStop} 
-            fill={-2} bkg={-1} back={1} prac={2} 
-            note="Высокий контраст. Глубокие тени на заполняющей стороне с яркими бликами для отделения объекта."
-            onDuplicate={addCustomScheme}
-          />
-          <SchemeCard 
-            id="preset_night"
-            title="Ночной ключ" 
-            icon={Moon}
-            base={baseTStop} 
-            fill={-2} bkg={-2} back={0.333} prac={1} 
-            note="Контрастная схема для ночных сцен: лицо читается по ключу, заполнение сведено к минимуму, фон уходит ниже, контровой и practical помогают отделить персонажа."
-            onDuplicate={addCustomScheme}
-          />
-
-          {/* Custom Schemes */}
-          {customSchemes.length > 0 && (
-            <div id="custom-schemes-header" className="flex items-center gap-8 mb-12 mt-16">
+          {/* Custom Schemes Section */}
+          <div id="custom-schemes-header" className="flex items-center justify-between mb-6 mt-2">
+            <div className="flex items-center gap-4 flex-1">
               <h2 className="text-[10px] font-bold uppercase tracking-[0.4em] text-zinc-700 whitespace-nowrap">
                 Ваши схемы
               </h2>
-              <div className="w-full h-[1px] bg-white/[0.02]" />
+              <div className="w-full h-[1px] bg-white/[0.02]\" />
             </div>
-          )}
+            <button 
+              onClick={() => addCustomScheme()}
+              className="ml-4 w-8 h-8 flex items-center justify-center bg-white/[0.03] border border-white/[0.05] rounded-full text-zinc-500 hover:text-amber-500 hover:border-amber-500/30 transition-all active:scale-90"
+              title="Создать новую схему"
+            >
+              <Plus size={16} />
+            </button>
+          </div>
 
           {customSchemes.map(scheme => (
             <SchemeCard 
@@ -613,33 +561,35 @@ export default function App() {
               id={scheme.id}
               title={scheme.title}
               base={baseTStop}
-              fill={scheme.offsets?.fill}
-              bottomFill={scheme.offsets?.bottomFill}
-              bkg={scheme.offsets?.bkg}
-              back={scheme.offsets?.back}
-              prac={scheme.offsets?.prac}
-              note={scheme.note}
               isCustom={true}
+              isLocked={scheme.isLocked}
               rows={scheme.rows}
               onDuplicate={addCustomScheme}
               onDelete={() => deleteCustomScheme(scheme.id)}
               onUpdate={updateCustomScheme}
             />
           ))}
+
+          <div className="flex items-center gap-8 mb-6 pt-2">
+            <h2 className="text-[10px] font-bold uppercase tracking-[0.4em] text-zinc-700 whitespace-nowrap">
+              Схемы освещения
+            </h2>
+            <div className="w-full h-[1px] bg-white/[0.02]\" />
+          </div>
+
+          <SchemeCard id="preset_commercial" title="Мягкий коммерческий" icon={Sun} base={baseTStop} fill={-1} bkg={-1} back={1} prac={1} note="Чистый, обволакивающий свет с мягкими тенями. Идеально для бьюти-съёмок или премиальной рекламы." onDuplicate={addCustomScheme} />
+          <SchemeCard id="preset_highkey" title="Высокий ключ" icon={Lightbulb} base={baseTStop} fill={-0.333} bottomFill={-1} bkg={1} back={0.333} prac={0.333} note="Светлая ровная схема для beauty, рекламы and глянца. Лицо мягко собрано спереди и снизу, тени сведены к минимуму." onDuplicate={addCustomScheme} />
+          <SchemeCard id="preset_dramatic" title="Драматичный" icon={Moon} base={baseTStop} fill={-2} bkg={-1} back={1} prac={2} note="Высокий контраст. Глубокие тени на заполняющей стороне с яркими бликами для отделения объекта." onDuplicate={addCustomScheme} />
+          <SchemeCard id="preset_night" title="Ночной ключ" icon={Moon} base={baseTStop} fill={-2} bkg={-2} back={0.333} prac={1} note="Контрастная схема для ночных сцен: лицо читается по ключу, заполнение сведено к минимуму, фон уходит ниже, контровой и practical помогают отделить персонажа." onDuplicate={addCustomScheme} />
         </div>
 
-        {/* Footer Info */}
         <footer className="mt-24 pt-16 border-t border-white/[0.03]">
           <div className="flex items-center gap-4 mb-8">
             <div className="w-1.5 h-1.5 rounded-full bg-amber-600" />
-            <span className="text-[10px] font-bold text-zinc-500 tracking-[0.3em] uppercase">
-              Техническая информация
-            </span>
+            <span className="text-[10px] font-bold text-zinc-500 tracking-[0.3em] uppercase">Техническая информация</span>
           </div>
           <p className="text-[11px] text-zinc-600 leading-relaxed font-normal max-w-[95%]">
-            Инструмент рассчитывает уровни освещенности относительно базовой диафрагмы. 
-            Используется стандартная логарифмическая шкала, где 1 полный стоп равен изменению экспозиции в 2 раза. 
-            Используйте эти значения для настройки экспонометра падающего света.
+            Инструмент рассчитывает уровни освещенности относительно базовой диафрагмы. Используется стандартная логарифмическая шкала, где 1 полный стоп равен изменению экспозиции в 2 раза.
           </p>
           <div className="mt-16 flex justify-start opacity-5">
             <Camera size={24} className="text-white" />
