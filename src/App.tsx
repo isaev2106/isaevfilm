@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Sun, Moon, Lightbulb, Camera, Lock, Unlock, RotateCcw, ChevronLeft, ChevronRight, Plus, Copy, Trash2, Edit2, Check } from 'lucide-react';
+import { Sun, Moon, Lightbulb, Camera, Lock, Unlock, RotateCcw, ChevronLeft, ChevronRight, Plus, Copy, Trash2, Edit2, Check, Download, Share2 } from 'lucide-react';
 import { motion } from 'motion/react';
+import { toPng } from 'html-to-image';
 
 // --- Logic Engine ---
 const STANDARD_SCALE = [
@@ -24,19 +25,38 @@ const calculateOffset = (base: number, stops: number) => {
 
 // --- Components ---
 
+interface CustomRow {
+  id: string;
+  label: string;
+  value: number;
+  isNew?: boolean;
+}
+
 const ValueRow = ({ 
   label, 
   value, 
   isBase = false, 
   isLocked = false, 
-  onValueChange 
+  isCustom = false,
+  autoFocus = false,
+  onValueChange,
+  onLabelChange,
+  onDelete
 }: { 
   label: string, 
   value: number, 
   isBase?: boolean,
   isLocked?: boolean,
-  onValueChange?: (val: number) => void
+  isCustom?: boolean,
+  autoFocus?: boolean,
+  onValueChange?: (val: number) => void,
+  onLabelChange?: (newLabel: string) => void,
+  onDelete?: () => void,
+  key?: any
 }) => {
+  const [isEditingLabel, setIsEditingLabel] = useState(autoFocus);
+  const [editedLabel, setEditedLabel] = useState(label);
+
   const handleStep = (direction: 'up' | 'down') => {
     if (!onValueChange) return;
     const currentIndex = STANDARD_SCALE.indexOf(findNearest(value));
@@ -49,27 +69,58 @@ const ValueRow = ({
     onValueChange(STANDARD_SCALE[nextIndex]);
   };
 
+  const handleLabelSave = () => {
+    setIsEditingLabel(false);
+    if (onLabelChange) onLabelChange(editedLabel);
+  };
+
   return (
-    <div className="flex justify-between items-center py-4 border-b border-white/[0.02] last:border-0">
-      <span className={`text-[10px] font-bold uppercase tracking-[0.25em] ${isBase ? 'text-amber-600' : 'text-zinc-500'}`}>
-        {label}
-      </span>
-      <div className="flex items-center gap-3">
-        {isLocked && !isBase && (
+    <div className="flex justify-between items-center py-4 border-b border-white/[0.02] last:border-0 group/row">
+      <div className="flex items-center gap-2 flex-1 min-w-0 mr-2">
+        {isCustom && !isBase && onDelete && (
+          <button 
+            onClick={onDelete}
+            className="opacity-0 group-hover/row:opacity-100 transition-opacity w-5 h-5 flex items-center justify-center text-zinc-700 hover:text-red-500 export-exclude"
+          >
+            <Trash2 size={12} />
+          </button>
+        )}
+        
+        {isCustom && !isBase && isEditingLabel ? (
+          <input 
+            autoFocus
+            value={editedLabel}
+            onChange={(e) => setEditedLabel(e.target.value)}
+            onBlur={handleLabelSave}
+            onKeyDown={(e) => e.key === 'Enter' && handleLabelSave()}
+            className="bg-transparent border-b border-amber-600 text-[10px] font-bold uppercase tracking-[0.25em] text-amber-500 outline-none w-full"
+          />
+        ) : (
+          <span 
+            onClick={() => isCustom && !isBase && setIsEditingLabel(true)}
+            className={`text-[10px] font-bold uppercase tracking-[0.25em] truncate ${isBase ? 'text-amber-600' : 'text-zinc-500'} ${isCustom && !isBase ? 'cursor-edit hover:text-amber-500 transition-colors' : ''}`}
+          >
+            {label}
+          </span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-3 shrink-0">
+        {(isLocked || isCustom) && !isBase && (
           <button 
             onClick={() => handleStep('down')}
-            className="w-6 h-6 rounded-full flex items-center justify-center bg-white/[0.05] text-zinc-400 hover:text-white transition-colors"
+            className="w-6 h-6 rounded-full flex items-center justify-center bg-white/[0.05] text-zinc-400 hover:text-white transition-colors export-exclude"
           >
             <ChevronLeft size={14} />
           </button>
         )}
-        <span className={`font-mono text-lg font-medium min-w-[3rem] text-right ${isBase ? 'text-amber-500' : 'text-white'}`}>
+        <span className={`font-mono text-lg font-medium min-w-[3.5rem] text-right ${isBase ? 'text-amber-500' : 'text-white'}`}>
           T{value.toFixed(1)}
         </span>
-        {isLocked && !isBase && (
+        {(isLocked || isCustom) && !isBase && (
           <button 
             onClick={() => handleStep('up')}
-            className="w-6 h-6 rounded-full flex items-center justify-center bg-white/[0.05] text-zinc-400 hover:text-white transition-colors"
+            className="w-6 h-6 rounded-full flex items-center justify-center bg-white/[0.05] text-zinc-400 hover:text-white transition-colors export-exclude"
           >
             <ChevronRight size={14} />
           </button>
@@ -91,43 +142,29 @@ const SchemeCard = ({
   note, 
   icon: Icon,
   isCustom = false,
+  rows = [],
   onDuplicate,
   onDelete,
   onUpdate
 }: any) => {
+  const cardRef = useRef<HTMLDivElement>(null);
   const [isLocked, setIsLocked] = useState(false);
   const [manualValues, setManualValues] = useState<Record<string, number>>({});
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editedTitle, setEditedTitle] = useState(title);
+  const [isExporting, setIsExporting] = useState(false);
 
-  // Load persisted state for custom cards
+  // Sync edited title with prop title
   useEffect(() => {
-    if (isCustom) {
-      const saved = localStorage.getItem(`scheme_state_${id}`);
-      if (saved) {
-        const { locked, values } = JSON.parse(saved);
-        setIsLocked(locked);
-        setManualValues(values);
-      }
-    }
-  }, [id, isCustom]);
+    setEditedTitle(title);
+  }, [title]);
 
-  // Save state for custom cards
+  // Reset manual values when base changes IF not locked (only for presets)
   useEffect(() => {
-    if (isCustom) {
-      localStorage.setItem(`scheme_state_${id}`, JSON.stringify({
-        locked: isLocked,
-        values: manualValues
-      }));
-    }
-  }, [id, isLocked, manualValues, isCustom]);
-
-  // Reset manual values when base changes IF not locked
-  useEffect(() => {
-    if (!isLocked) {
+    if (!isLocked && !isCustom) {
       setManualValues({});
     }
-  }, [base, isLocked]);
+  }, [base, isLocked, isCustom]);
 
   const getValue = (key: string, offset: number) => {
     if (isLocked && manualValues[key] !== undefined) {
@@ -137,36 +174,109 @@ const SchemeCard = ({
   };
 
   const updateValue = (key: string, val: number) => {
-    setManualValues(prev => ({ ...prev, [key]: val }));
+    if (isCustom) {
+      const updatedRows = rows.map((r: CustomRow) => r.id === key ? { ...r, value: val } : r);
+      onUpdate(id, { rows: updatedRows });
+    } else {
+      setManualValues(prev => ({ ...prev, [key]: val }));
+    }
+  };
+
+  const updateLabel = (rowId: string, newLabel: string) => {
+    const updatedRows = rows.map((r: CustomRow) => r.id === rowId ? { ...r, label: newLabel } : r);
+    onUpdate(id, { rows: updatedRows });
+  };
+
+  const deleteRow = (rowId: string) => {
+    const updatedRows = rows.filter((r: CustomRow) => r.id !== rowId);
+    onUpdate(id, { rows: updatedRows });
+  };
+
+  const addRow = () => {
+    const newRow: CustomRow = {
+      id: Date.now().toString(),
+      label: "Новый пункт",
+      value: base
+    };
+    onUpdate(id, { rows: [...rows, newRow] });
   };
 
   const handleReset = () => {
-    setIsLocked(false);
-    setManualValues({});
+    if (isCustom) {
+      const saved = localStorage.getItem(`scheme_initial_${id}`);
+      if (saved) {
+        onUpdate(id, { rows: JSON.parse(saved) });
+      }
+    } else {
+      setIsLocked(false);
+      setManualValues({});
+    }
   };
 
   const handleDuplicate = () => {
-    const currentValues = {
-      title: isCustom ? editedTitle : title,
-      offsets: {
-        fill,
-        bottomFill,
-        bkg,
-        back,
-        prac
-      },
+    let currentRows: CustomRow[] = [];
+    
+    if (isCustom) {
+      currentRows = rows;
+    } else {
+      // Convert preset to custom rows
+      currentRows = [
+        { id: 'fill', label: 'Заполняющий', value: getValue('fill', fill) },
+        ...(bottomFill !== undefined ? [{ id: 'bottomFill', label: 'Нижнее заполнение', value: getValue('bottomFill', bottomFill) }] : []),
+        { id: 'bkg', label: 'Фон', value: getValue('bkg', bkg) },
+        { id: 'back', label: 'Контровой', value: getValue('back', back) },
+        { id: 'prac', label: 'Практикал', value: getValue('prac', prac) }
+      ];
+    }
+
+    onDuplicate({
+      title: (isCustom ? editedTitle : title) + " (копия)",
+      rows: currentRows,
       note
-    };
-    onDuplicate(currentValues);
+    });
   };
 
   const handleTitleSave = () => {
     setIsEditingTitle(false);
-    onUpdate(id, { title: editedTitle });
+    if (editedTitle !== title) {
+      onUpdate(id, { title: editedTitle });
+    }
+  };
+
+  const handleExport = async () => {
+    if (!cardRef.current) return;
+    
+    setIsExporting(true);
+    try {
+      // Small delay to ensure UI is ready and any hover states are cleared
+      await new Promise(resolve => setTimeout(resolve, 100));
+      
+      const dataUrl = await toPng(cardRef.current, {
+        backgroundColor: '#111111',
+        style: {
+          borderRadius: '0' // Export with square corners for cleaner look if needed, or keep as is
+        },
+        filter: (node: HTMLElement) => {
+          // Filter out buttons and interactive elements from the export
+          const exclusionClasses = ['export-exclude'];
+          return !exclusionClasses.some(cls => node.classList?.contains(cls));
+        }
+      });
+      
+      const link = document.createElement('a');
+      link.download = `lighting-scheme-${editedTitle.toLowerCase().replace(/\s+/g, '-')}.png`;
+      link.href = dataUrl;
+      link.click();
+    } catch (err) {
+      console.error('Export failed:', err);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
     <motion.div 
+      ref={cardRef}
       initial={{ opacity: 0, y: 10 }}
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true }}
@@ -176,7 +286,7 @@ const SchemeCard = ({
       <div className="flex items-center justify-between mb-8">
         <button 
           onClick={handleReset}
-          className="w-10 h-10 -ml-3 flex items-center justify-center text-zinc-600 hover:text-white hover:bg-white/[0.05] rounded-full transition-all active:scale-90"
+          className="w-10 h-10 -ml-3 flex items-center justify-center text-zinc-600 hover:text-white hover:bg-white/[0.05] rounded-full transition-all active:scale-90 export-exclude"
           title="Сброс"
         >
           <RotateCcw size={18} strokeWidth={1.5} />
@@ -192,7 +302,7 @@ const SchemeCard = ({
               />
             )}
             {isEditingTitle ? (
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 export-exclude">
                 <input 
                   autoFocus
                   value={editedTitle}
@@ -209,7 +319,7 @@ const SchemeCard = ({
                   {isCustom ? editedTitle : title}
                 </h3>
                 {isCustom && (
-                  <button onClick={() => setIsEditingTitle(true)} className="opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                  <button onClick={() => setIsEditingTitle(true)} className="opacity-0 group-hover:opacity-100 transition-opacity shrink-0 export-exclude">
                     <Edit2 size={10} className="text-zinc-500" />
                   </button>
                 )}
@@ -219,7 +329,7 @@ const SchemeCard = ({
           {isCustom && <span className="text-[8px] text-zinc-700 uppercase tracking-widest font-bold mt-0.5">Пользовательская</span>}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 export-exclude">
           <button 
             onClick={handleDuplicate}
             className="w-10 h-10 flex items-center justify-center text-zinc-600 hover:text-white hover:bg-white/[0.05] rounded-full transition-all active:scale-90"
@@ -236,30 +346,82 @@ const SchemeCard = ({
               <Trash2 size={18} strokeWidth={1.5} />
             </button>
           )}
-          <button 
-            onClick={() => setIsLocked(!isLocked)}
-            className={`w-10 h-10 -mr-3 flex items-center justify-center rounded-full transition-all active:scale-90 ${isLocked ? 'text-amber-500 bg-amber-500/10' : 'text-zinc-600 hover:text-white hover:bg-white/[0.05]'}`}
-            title={isLocked ? "Разблокировать" : "Заблокировать"}
-          >
-            {isLocked ? <Lock size={18} strokeWidth={1.5} /> : <Unlock size={18} strokeWidth={1.5} />}
-          </button>
+          {!isCustom && (
+            <button 
+              onClick={() => setIsLocked(!isLocked)}
+              className={`w-10 h-10 -mr-3 flex items-center justify-center rounded-full transition-all active:scale-90 ${isLocked ? 'text-amber-500 bg-amber-500/10' : 'text-zinc-600 hover:text-white hover:bg-white/[0.05]'}`}
+              title={isLocked ? "Разблокировать" : "Заблокировать"}
+            >
+              {isLocked ? <Lock size={18} strokeWidth={1.5} /> : <Unlock size={18} strokeWidth={1.5} />}
+            </button>
+          )}
         </div>
       </div>
       
       <div className="space-y-0 mb-8">
-        <ValueRow label="Ключевой свет" value={isLocked && manualValues.key !== undefined ? manualValues.key : base} isBase isLocked={isLocked} onValueChange={(v) => updateValue('key', v)} />
-        <ValueRow label="Заполняющий" value={getValue('fill', fill)} isLocked={isLocked} onValueChange={(v) => updateValue('fill', v)} />
-        {bottomFill !== undefined && (
-          <ValueRow label="Нижнее заполнение" value={getValue('bottomFill', bottomFill)} isLocked={isLocked} onValueChange={(v) => updateValue('bottomFill', v)} />
+        <ValueRow 
+          label="Ключевой свет" 
+          value={isCustom ? (rows.find((r: any) => r.id === 'key')?.value || base) : (isLocked && manualValues.key !== undefined ? manualValues.key : base)} 
+          isBase 
+          isLocked={isLocked} 
+          isCustom={isCustom}
+          onValueChange={(v) => updateValue('key', v)} 
+        />
+        
+        {isCustom ? (
+          rows.filter((r: any) => r.id !== 'key').map((row: any) => (
+            <ValueRow 
+              key={row.id}
+              label={row.label}
+              value={row.value}
+              isCustom={true}
+              onValueChange={(v) => updateValue(row.id, v)}
+              onLabelChange={(l) => updateLabel(row.id, l)}
+              onDelete={() => deleteRow(row.id)}
+            />
+          ))
+        ) : (
+          <>
+            <ValueRow label="Заполняющий" value={getValue('fill', fill)} isLocked={isLocked} onValueChange={(v) => updateValue('fill', v)} />
+            {bottomFill !== undefined && (
+              <ValueRow label="Нижнее заполнение" value={getValue('bottomFill', bottomFill)} isLocked={isLocked} onValueChange={(v) => updateValue('bottomFill', v)} />
+            )}
+            <ValueRow label="Фон" value={getValue('bkg', bkg)} isLocked={isLocked} onValueChange={(v) => updateValue('bkg', v)} />
+            <ValueRow label="Контровой" value={getValue('back', back)} isLocked={isLocked} onValueChange={(v) => updateValue('back', v)} />
+            <ValueRow label="Практикал" value={getValue('prac', prac)} isLocked={isLocked} onValueChange={(v) => updateValue('prac', v)} />
+          </>
         )}
-        <ValueRow label="Фон" value={getValue('bkg', bkg)} isLocked={isLocked} onValueChange={(v) => updateValue('bkg', v)} />
-        <ValueRow label="Контровой" value={getValue('back', back)} isLocked={isLocked} onValueChange={(v) => updateValue('back', v)} />
-        <ValueRow label="Практикал" value={getValue('prac', prac)} isLocked={isLocked} onValueChange={(v) => updateValue('prac', v)} />
       </div>
+
+      {isCustom && (
+        <div className="space-y-3 mb-0 export-exclude">
+          <button 
+            onClick={addRow}
+            className="w-full py-3 border border-dashed border-white/10 rounded-xl text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-500 hover:text-amber-500 hover:border-amber-500/30 transition-all active:scale-[0.98] flex items-center justify-center gap-2"
+          >
+            <Plus size={12} />
+            Добавить пункт
+          </button>
+          <button 
+            onClick={handleExport}
+            disabled={isExporting}
+            className={`w-full py-4 bg-amber-600/10 border border-amber-600/20 rounded-xl text-[10px] font-bold uppercase tracking-[0.3em] text-amber-500 hover:bg-amber-600/20 transition-all active:scale-[0.98] flex items-center justify-center gap-2 ${isExporting ? 'opacity-50 cursor-not-allowed' : ''}`}
+          >
+            {isExporting ? (
+              <RotateCcw size={14} className="animate-spin" />
+            ) : (
+              <Download size={14} />
+            )}
+            {isExporting ? 'Экспорт...' : 'Экспортировать как фото'}
+          </button>
+        </div>
+      )}
       
-      <p className="text-[11px] text-zinc-500 leading-relaxed font-normal">
-        {note}
-      </p>
+      {!isCustom && (
+        <p className="text-[11px] text-zinc-500 leading-relaxed font-normal">
+          {note}
+        </p>
+      )}
     </motion.div>
   );
 };
@@ -298,21 +460,28 @@ export default function App() {
   const addCustomScheme = (data?: any) => {
     const newScheme = {
       id: Date.now().toString(),
-      title: data?.title || "Новая схема",
-      offsets: data?.offsets || {
-        fill: -2,
-        bottomFill: -3,
-        bkg: -1,
-        back: 1,
-        prac: 0
-      },
+      title: "Без имени",
+      rows: data?.rows || [
+        { id: 'key', label: 'Ключевой свет', value: baseTStop },
+        { id: 'fill', label: 'Заполняющий', value: calculateOffset(baseTStop, -2) },
+        { id: 'bkg', label: 'Фон', value: calculateOffset(baseTStop, -1) },
+        { id: 'back', label: 'Контровой', value: calculateOffset(baseTStop, 1) },
+        { id: 'prac', label: 'Практикал', value: baseTStop }
+      ],
       note: data?.note || "Пользовательская схема освещения.",
       isCustom: true
     };
-    setCustomSchemes(prev => [...prev, newScheme]);
-    // Scroll to bottom after a short delay to allow rendering
+    
+    // Save initial state for reset
+    localStorage.setItem(`scheme_initial_${newScheme.id}`, JSON.stringify(newScheme.rows));
+    
+    setCustomSchemes(prev => [newScheme, ...prev]);
+    // Scroll to top of custom section
     setTimeout(() => {
-      window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+      const customHeader = document.getElementById('custom-schemes-header');
+      if (customHeader) {
+        customHeader.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     }, 100);
   };
 
@@ -328,12 +497,11 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#050505] text-white font-sans selection:bg-amber-500/20 pb-20">
       {/* Header */}
-      <header className="pt-24 pb-12 px-8 text-center">
+      <header className="pt-28 pb-20 px-8 text-center">
         <div className="max-w-md mx-auto">
-          <span className="text-[10px] font-bold tracking-[0.5em] text-amber-600 uppercase mb-4 block">
-            ШПАРГАЛКА ЭКСПОНОМЕТРА
-          </span>
-          <h1 className="text-3xl font-bold tracking-tight text-white">Световая справка</h1>
+          <h1 className="text-2xl font-extralight tracking-[0.3em] text-white/90 uppercase leading-relaxed">
+            Световая справка
+          </h1>
         </div>
       </header>
 
@@ -430,19 +598,29 @@ export default function App() {
           />
 
           {/* Custom Schemes */}
+          {customSchemes.length > 0 && (
+            <div id="custom-schemes-header" className="flex items-center gap-8 mb-12 mt-16">
+              <h2 className="text-[10px] font-bold uppercase tracking-[0.4em] text-zinc-700 whitespace-nowrap">
+                Ваши схемы
+              </h2>
+              <div className="w-full h-[1px] bg-white/[0.02]" />
+            </div>
+          )}
+
           {customSchemes.map(scheme => (
             <SchemeCard 
               key={scheme.id}
               id={scheme.id}
               title={scheme.title}
               base={baseTStop}
-              fill={scheme.offsets.fill}
-              bottomFill={scheme.offsets.bottomFill}
-              bkg={scheme.offsets.bkg}
-              back={scheme.offsets.back}
-              prac={scheme.offsets.prac}
+              fill={scheme.offsets?.fill}
+              bottomFill={scheme.offsets?.bottomFill}
+              bkg={scheme.offsets?.bkg}
+              back={scheme.offsets?.back}
+              prac={scheme.offsets?.prac}
               note={scheme.note}
               isCustom={true}
+              rows={scheme.rows}
               onDuplicate={addCustomScheme}
               onDelete={() => deleteCustomScheme(scheme.id)}
               onUpdate={updateCustomScheme}
@@ -468,14 +646,6 @@ export default function App() {
           </div>
         </footer>
       </main>
-
-      {/* Floating Action Button */}
-      <button 
-        onClick={() => addCustomScheme()}
-        className="fixed bottom-8 right-8 w-16 h-16 bg-amber-600 text-white rounded-full flex items-center justify-center shadow-[0_8px_24px_rgba(217,119,6,0.4)] hover:bg-amber-500 transition-all active:scale-90 z-50"
-      >
-        <Plus size={32} strokeWidth={2} />
-      </button>
     </div>
   );
 }
